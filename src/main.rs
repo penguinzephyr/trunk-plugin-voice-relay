@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use trunk_recorder_plugin::{format, topic, CallInfo, Codec, ConcludedCall, Host, Manifest, Outcome, Plugin, Setup, State, VoiceChunk};
+use trunk_recorder_plugin::{format, CallInfo, Codec as VoiceCodec, ConcludedCall, Host, Manifest, Outcome, Plugin, Setup, State, Topic, VoiceChunk};
 
 use bridge::{Bridge, Feed, FeedKey, PeerSlots, TICK};
 use mmdvm::{FromPeer, Master};
@@ -358,10 +358,10 @@ impl Plugin for VoiceRelay {
     fn manifest() -> Manifest {
         Manifest {
             name: "Voice Relay".into(),
-            subscribe: vec![topic::CALL_START.into(), topic::CALL_UPDATE.into(), topic::CALL_END.into(), topic::CALL_CONCLUDED.into(), topic::VOICE.into()],
+            subscribe: vec![Topic::CallStart, Topic::CallUpdate, Topic::CallEnd, Topic::CallConcluded, Topic::Voice],
             // (The recorder makes one anyway: asking for it spares a WAV for each call.)
             audio_formats: vec![format::M4A.into()],
-            page: Some(trunk_recorder_plugin::Page { title: "Voice Relay".into() }),
+            page: Some(trunk_recorder_plugin::protocol::Page { title: "Voice Relay".into() }),
             live_settings: true,
             ..trunk_recorder_plugin::manifest!()
         }
@@ -372,7 +372,7 @@ impl Plugin for VoiceRelay {
         if !["auto", "live", "replay"].contains(&c.source.as_str()) {
             return Err(format!("Calls play: {} isn't auto, live or replay", c.source));
         }
-        let all_systems: Vec<(String, String)> = setup.systems.iter().map(|s| (s.short_name.clone(), s.kind.clone())).collect();
+        let all_systems: Vec<(String, String)> = setup.systems.iter().map(|s| (s.short_name.clone(), s.kind.name().to_string())).collect();
         let systems_path = setup.data_dir.join("systems.json");
         let chosen: Vec<SystemSetting> = read_json(&systems_path);
         let groups_path = setup.data_dir.join("groups.json");
@@ -504,12 +504,12 @@ impl Plugin for VoiceRelay {
         let mut frames = Vec::with_capacity(v.frames.len());
         for f in &v.frames {
             match f.codec {
-                Codec::Ambe => frames.push(if f.bad() { dmr::silence_frame() } else { bits_of(&f.bits) }),
-                Codec::Imbe if self.convert_phase1 => {
+                VoiceCodec::Ambe => frames.push(if f.bad() { dmr::silence_frame() } else { bits_of(&f.bits) }),
+                VoiceCodec::Imbe if self.convert_phase1 => {
                     let conv = self.converters.entry(key.clone()).or_insert_with(vocoder::ImbeToAmbe::new);
                     frames.push(if f.bad() { conv.lost() } else { conv.convert(&bits_of(&f.bits)) });
                 }
-                Codec::Imbe => {}
+                VoiceCodec::Imbe | VoiceCodec::Acelp => {}
             }
         }
         if frames.is_empty() {
@@ -576,7 +576,7 @@ impl VoiceRelay {
         if self.shared.live.load(Ordering::Relaxed) || !self.systems.contains_key(&c.short_name) {
             return Ok(None);
         }
-        if c.encrypted && !c.extra.get("decrypted").is_some_and(|v| v.as_i64() == Some(1) || v.as_bool() == Some(true)) {
+        if c.encrypted && !c.decrypted {
             return Err("encrypted".into());
         }
         let Some(dmr) = self.shared.roster.lock().unwrap().dmr_of(&c.short_name, c.talkgroup) else { return Ok(None) };
@@ -587,11 +587,12 @@ impl VoiceRelay {
         let mut ambe = Vec::with_capacity(frames.len());
         for f in &frames {
             match f.codec {
-                Codec::Ambe => ambe.push(if f.bad() { dmr::silence_frame() } else { bits_of(&f.bits) }),
-                Codec::Imbe if self.convert_phase1 => {
+                trunk_core::trunk::frames::Codec::Ambe => ambe.push(if f.bad() { dmr::silence_frame() } else { bits_of(&f.bits) }),
+                trunk_core::trunk::frames::Codec::Imbe if self.convert_phase1 => {
                     ambe.push(if f.bad() { conv.lost() } else { conv.convert(&bits_of(&f.bits)) });
                 }
-                Codec::Imbe => return Err("Phase 1 (conversion off)".into()),
+                trunk_core::trunk::frames::Codec::Imbe => return Err("Phase 1 (conversion off)".into()),
+                trunk_core::trunk::frames::Codec::Acelp => return Err("TETRA ACELP can't be carried as DMR".into()),
             }
         }
         if ambe.is_empty() {
@@ -600,8 +601,8 @@ impl VoiceRelay {
         {
             let mut r = self.shared.roster.lock().unwrap();
             let voice = match (frames.first().map(|f| f.codec), r.kinds.get(&c.short_name).map(String::as_str)) {
-                (Some(Codec::Imbe), Some("edacs")) => "ProVoice",
-                (Some(Codec::Imbe), _) => "Phase 1",
+                (Some(trunk_core::trunk::frames::Codec::Imbe), Some("edacs")) => "ProVoice",
+                (Some(trunk_core::trunk::frames::Codec::Imbe), _) => "Phase 1",
                 (_, Some("dmr")) => "DMR",
                 (_, Some("nxdn")) => "NXDN",
                 _ => "Phase 2",

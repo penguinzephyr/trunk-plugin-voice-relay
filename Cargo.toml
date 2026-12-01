@@ -10,10 +10,10 @@ homepage = "https://github.com/taclane/trunk-plugin-voice-relay"
 publish = false
 
 [dependencies]
-# The recorder's SDK and its decoders / FEC, from one commit of the recorder (both from the
-# same tree: trunk-core uses the SDK's frame types).
-trunk-recorder-plugin = { git = "https://github.com/TrunkRecorder/trunk-recorder-pro", rev = "f0734e332527" }
-trunk-core = { git = "https://github.com/TrunkRecorder/trunk-recorder-pro", rev = "f0734e332527" }
+# The published plugin SDK and the recorder's decoders / FEC. `trunk-core` stays pinned
+# because replay reads its `.sdr` frame container, whose codec types are internal to that crate.
+trunk-recorder-plugin = "0.21.0"
+trunk-core = { git = "https://github.com/TrunkRecorder/trunk-recorder-pro", rev = "3cc64ced" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

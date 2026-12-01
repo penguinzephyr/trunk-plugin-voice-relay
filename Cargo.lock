@@ -457,8 +457,8 @@ dependencies = [
 
 [[package]]
 name = "trunk-core"
-version = "0.3.6"
-source = "git+https://github.com/TrunkRecorder/trunk-recorder-pro?rev=f0734e332527#f0734e332527eedc95f597d5cc613d4f9f23a4d4"
+version = "0.6.1"
+source = "git+https://github.com/TrunkRecorder/trunk-recorder-pro?rev=3cc64ced#3cc64ced46335dba81c5c7b0de4e073c813fe9c0"
 dependencies = [
  "aes",
  "des",
@@ -467,16 +467,26 @@ dependencies = [
  "rustfft",
  "sdr-stream",
  "serde",
- "trunk-recorder-plugin",
+ "trunk-recorder-plugin 0.21.0 (git+https://github.com/TrunkRecorder/trunk-recorder-pro?rev=3cc64ced)",
  "zeroize",
 ]
 
 [[package]]
 name = "trunk-recorder-plugin"
-version = "0.11.0"
-source = "git+https://github.com/TrunkRecorder/trunk-recorder-pro?rev=f0734e332527#f0734e332527eedc95f597d5cc613d4f9f23a4d4"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6725cc03dd535d879a3439af22c2ef4a3fb88bfcd0e312fa02a72729ccc703"
 dependencies = [
  "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "trunk-recorder-plugin"
+version = "0.21.0"
+source = "git+https://github.com/TrunkRecorder/trunk-recorder-pro?rev=3cc64ced#3cc64ced46335dba81c5c7b0de4e073c813fe9c0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -509,7 +519,7 @@ dependencies = [
  "sha2",
  "tiny_http",
  "trunk-core",
- "trunk-recorder-plugin",
+ "trunk-recorder-plugin 0.21.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
