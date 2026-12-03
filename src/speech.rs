@@ -23,9 +23,10 @@ impl LinkAnnouncer {
     }
 
     /// Synthesize a link confirmation and encode it as DMR's 49-bit AMBE+2 frames.
-    pub fn linked(&mut self, talkgroup: u32) -> Result<Vec<[u8; 49]>, String> {
+    pub fn linked(&mut self, talkgroup: u32, channel_name: Option<&str>) -> Result<Vec<[u8; 49]>, String> {
         let digits = talkgroup.to_string().chars().map(|d| d.to_string()).collect::<Vec<_>>().join(" ");
-        let text = format!("Talkgroup {digits} now linked.");
+        let label = channel_name.filter(|name| !name.trim().is_empty()).unwrap_or(&digits);
+        let text = format!("{label} now linked.");
         let (samples, rate) = self.tts.synth(&text).map_err(|e| e.to_string())?;
         let mut pcm = resample(&samples, rate as usize, SAMPLE_RATE);
         let padding = (FRAME_SAMPLES - pcm.len() % FRAME_SAMPLES) % FRAME_SAMPLES;

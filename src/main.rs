@@ -270,6 +270,14 @@ impl Shared {
         self.bridge.lock().unwrap().groups.contains_key(&dmr) || self.roster.lock().unwrap().knows(dmr)
     }
 
+    /// The name to speak for a keyed talkgroup, if the recorder or plugin knows it.
+    pub fn channel_name(&self, dmr: u32) -> Option<String> {
+        if let Some(name) = self.bridge.lock().unwrap().groups.get(&dmr).map(|g| g.name.trim().to_string()).filter(|name| !name.is_empty()) {
+            return Some(name);
+        }
+        self.roster.lock().unwrap().tgs.get(&dmr).map(|tg| tg.tag.trim().to_string()).filter(|name| !name.is_empty())
+    }
+
     /// The page's choice for a peer's slots, into the bridge.
     pub fn apply_subs(&self, peer: u32) {
         let subs = self.subs.lock().unwrap().get(&peer).cloned().unwrap_or_default();
@@ -704,7 +712,8 @@ fn spawn_net(shared: Arc<Shared>, sock: std::net::UdpSocket, host: Host) -> std:
                     if let Some(event) = event {
                         host.info(event.message);
                         if let Some(tg) = event.linked {
-                            match shared.announcer.lock().unwrap().linked(tg) {
+                            let name = shared.channel_name(tg);
+                            match shared.announcer.lock().unwrap().linked(tg, name.as_deref()) {
                                 Ok(frames) => shared.bridge.lock().unwrap().queue_announcement(id, d.slot, tg, frames),
                                 Err(e) => host.warn(format!("couldn't synthesize link confirmation: {e}")),
                             }
