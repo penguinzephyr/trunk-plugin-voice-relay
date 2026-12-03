@@ -2,6 +2,7 @@
 
 use blip25_vocoder::vocoder::{Rate, Vocoder};
 use espeak_ng::EspeakNg;
+use std::path::Path;
 
 const SAMPLE_RATE: usize = 8_000;
 const FRAME_SAMPLES: usize = 160;
@@ -11,8 +12,12 @@ pub struct LinkAnnouncer {
 }
 
 impl LinkAnnouncer {
-    pub fn new() -> Result<Self, String> {
-        Ok(Self { tts: EspeakNg::new("en").map_err(|e| e.to_string())? })
+    pub fn new(data_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(data_dir).map_err(|e| format!("create speech data directory {}: {e}", data_dir.display()))?;
+        if !data_dir.join("en_dict").is_file() || !data_dir.join("phondata").is_file() {
+            espeak_ng::install_bundled_language(data_dir, "en").map_err(|e| format!("install bundled English speech data: {e}"))?;
+        }
+        Ok(Self { tts: EspeakNg::with_data_dir("en", data_dir).map_err(|e| e.to_string())? })
     }
 
     /// Synthesize a link confirmation and encode it as DMR's 49-bit AMBE+2 frames.

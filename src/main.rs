@@ -405,7 +405,7 @@ impl Plugin for VoiceRelay {
             live: AtomicBool::new(c.source == "live"),
             mode: c.source.clone(),
             master_addr: c.master.clone(),
-            announcer: Mutex::new(LinkAnnouncer::new()?),
+            announcer: Mutex::new(LinkAnnouncer::new(&setup.data_dir)?),
         });
         // (A group that no longer fits, as a system's base moved onto it, is left out and said so.)
         let (ok, bad): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| shared.check_groups(std::slice::from_ref(g)).is_none());
