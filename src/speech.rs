@@ -1,7 +1,7 @@
 //! Runtime speech for the radio link confirmation.
 
 use blip25_vocoder::vocoder::{Rate, Vocoder};
-use espeak_ng::EspeakNg;
+use espeak_ng::{EspeakNg, Parameter};
 use std::path::Path;
 
 const SAMPLE_RATE: usize = 8_000;
@@ -17,7 +17,9 @@ impl LinkAnnouncer {
         if !data_dir.join("en_dict").is_file() || !data_dir.join("phondata").is_file() {
             espeak_ng::install_bundled_language(data_dir, "en").map_err(|e| format!("install bundled English speech data: {e}"))?;
         }
-        Ok(Self { tts: EspeakNg::with_data_dir("en", data_dir).map_err(|e| e.to_string())? })
+        let mut tts = EspeakNg::with_data_dir("en", data_dir).map_err(|e| e.to_string())?;
+        tts.set_parameter(Parameter::Rate, 115);
+        Ok(Self { tts })
     }
 
     /// Synthesize a link confirmation and encode it as DMR's 49-bit AMBE+2 frames.
