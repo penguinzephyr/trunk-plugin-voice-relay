@@ -26,7 +26,8 @@ impl LinkAnnouncer {
 
         let mut encoder = Vocoder::new(Rate::HalfRate2450x2450);
         let mut frames = Vec::new();
-        for samples in pcm.chunks_exact(FRAME_SAMPLES) {
+        let (pcm_frames, _) = pcm.as_chunks::<FRAME_SAMPLES>();
+        for samples in pcm_frames {
             let frame = encoder.encode_pcm(samples).map_err(|e| e.to_string())?;
             frames.push(info_bits(&frame)?);
         }
