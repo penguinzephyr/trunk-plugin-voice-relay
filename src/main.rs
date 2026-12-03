@@ -272,7 +272,11 @@ impl Shared {
 
     /// The name to speak for a keyed talkgroup, if the recorder or plugin knows it.
     pub fn channel_name(&self, dmr: u32) -> Option<String> {
-        if let Some(name) = self.bridge.lock().unwrap().groups.get(&dmr).map(|g| g.name.trim().to_string()).filter(|name| !name.is_empty()) {
+        let group_name = {
+            let bridge = self.bridge.lock().unwrap();
+            bridge.groups.get(&dmr).map(|g| g.name.trim().to_string()).filter(|name| !name.is_empty())
+        };
+        if let Some(name) = group_name {
             return Some(name);
         }
         self.roster.lock().unwrap().tgs.get(&dmr).map(|tg| tg.tag.trim().to_string()).filter(|name| !name.is_empty())
