@@ -387,8 +387,8 @@ impl Bridge {
     }
 
     /// A burst from a peer's radio. Its first packet subscribes the slot to
-    /// its talkgroup (`known`: talkgroups on the roster); 4000 drops it.
-    pub fn keyed(&mut self, peer: u32, d: &Dmrd, known: impl Fn(u32) -> bool) -> Option<Keyed> {
+    /// its talkgroup even if the relay has not heard a call on it yet; 4000 drops it.
+    pub fn keyed(&mut self, peer: u32, d: &Dmrd) -> Option<Keyed> {
         self.last_uplink.insert((peer, d.slot), Instant::now());
         if d.private || self.keyed.get(&(peer, d.slot)) == Some(&d.stream) {
             return None;
@@ -397,11 +397,9 @@ impl Bridge {
         let s = self.slot(peer, d.slot);
         let (said, linked) = if d.dst == DISCONNECT_TG {
             (s.dynamic.take().map(|(tg, _)| format!("{peer} TS{} dropped {tg}", d.slot)), None)
-        } else if known(d.dst) {
+        } else {
             s.dynamic = Some((d.dst, Instant::now()));
             (Some(format!("{peer} TS{} keyed {} (from {})", d.slot, d.dst, d.src)), Some(d.dst))
-        } else {
-            (Some(format!("{peer} TS{} keyed {}: not on the roster", d.slot, d.dst)), None)
         };
         if let Some(t) = &said {
             self.note(t.clone());
@@ -901,12 +899,12 @@ mod tests {
     fn keying_subscribes_and_4000_drops() {
         let mut b = Bridge::new(Settings::default());
         let d = Dmrd { seq: 0, src: 3112345, dst: 100, peer: 7, slot: 2, private: false, kind: Kind::Data(1), stream: 5, data: [0; 33] };
-        b.keyed(7, &d, |t| t == 100);
+        b.keyed(7, &d);
         assert_eq!(b.slots[&(7, 2)].dynamic.map(|d| d.0), Some(100));
         // The rest of that transmission changes nothing.
-        b.keyed(7, &Dmrd { dst: DISCONNECT_TG, kind: Kind::Voice(1), ..d.clone() }, |_| true);
+        b.keyed(7, &Dmrd { dst: DISCONNECT_TG, kind: Kind::Voice(1), ..d.clone() });
         assert!(b.slots[&(7, 2)].dynamic.is_some());
-        b.keyed(7, &Dmrd { dst: DISCONNECT_TG, stream: 6, ..d }, |_| true);
+        b.keyed(7, &Dmrd { dst: DISCONNECT_TG, stream: 6, ..d });
         assert!(b.slots[&(7, 2)].dynamic.is_none());
     }
 

@@ -265,11 +265,6 @@ impl Shared {
         Ok(())
     }
 
-    /// Whether a talkgroup keyed from a radio is one to subscribe to.
-    pub fn knows(&self, dmr: u32) -> bool {
-        self.bridge.lock().unwrap().groups.contains_key(&dmr) || self.roster.lock().unwrap().knows(dmr)
-    }
-
     /// The name to speak for a keyed talkgroup, if the recorder or plugin knows it.
     pub fn channel_name(&self, dmr: u32) -> Option<String> {
         let group_name = {
@@ -711,8 +706,7 @@ fn spawn_net(shared: Arc<Shared>, sock: std::net::UdpSocket, host: Host) -> std:
                     b.note(format!("{id} options: {o}"));
                 }
                 Some(FromPeer::Dmrd(id, d)) => {
-                    let known = shared.knows(d.dst);
-                    let event = shared.bridge.lock().unwrap().keyed(id, &d, |_| known);
+                    let event = shared.bridge.lock().unwrap().keyed(id, &d);
                     if let Some(event) = event {
                         host.info(event.message);
                         if let Some(tg) = event.linked {
