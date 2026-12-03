@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Add a runtime-generated spoken confirmation when a radio keys a known talkgroup to link it.
+
 ## [0.1.0]
 
 - First release: an MMDVM-compatible network master that puts Trunk Recorder Pro's calls on

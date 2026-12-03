@@ -19,6 +19,7 @@ mod dmr;
 mod mbe_params;
 mod mmdvm;
 mod roster;
+mod speech;
 mod vocoder;
 mod web;
 
@@ -35,6 +36,7 @@ use trunk_recorder_plugin::{format, CallInfo, Codec, ConcludedCall, Host, Manife
 use bridge::{Bridge, Feed, FeedKey, PeerSlots, TICK};
 use mmdvm::{FromPeer, Master};
 use roster::Roster;
+use speech::LinkAnnouncer;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -177,6 +179,7 @@ pub struct Shared {
     pub live: AtomicBool,
     pub mode: String,
     pub master_addr: String,
+    pub announcer: Mutex<LinkAnnouncer>,
 }
 
 impl Shared {
@@ -402,6 +405,7 @@ impl Plugin for VoiceRelay {
             live: AtomicBool::new(c.source == "live"),
             mode: c.source.clone(),
             master_addr: c.master.clone(),
+            announcer: Mutex::new(LinkAnnouncer::new()?),
         });
         // (A group that no longer fits, as a system's base moved onto it, is left out and said so.)
         let (ok, bad): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| shared.check_groups(std::slice::from_ref(g)).is_none());
@@ -696,7 +700,16 @@ fn spawn_net(shared: Arc<Shared>, sock: std::net::UdpSocket, host: Host) -> std:
                 }
                 Some(FromPeer::Dmrd(id, d)) => {
                     let known = shared.knows(d.dst);
-                    shared.bridge.lock().unwrap().keyed(id, &d, |_| known);
+                    let event = shared.bridge.lock().unwrap().keyed(id, &d, |_| known);
+                    if let Some(event) = event {
+                        host.info(event.message);
+                        if let Some(tg) = event.linked {
+                            match shared.announcer.lock().unwrap().linked(tg) {
+                                Ok(frames) => shared.bridge.lock().unwrap().queue_announcement(id, d.slot, tg, frames),
+                                Err(e) => host.warn(format!("couldn't synthesize link confirmation: {e}")),
+                            }
+                        }
+                    }
                 }
                 Some(FromPeer::Closed(id)) => {
                     let mut b = shared.bridge.lock().unwrap();

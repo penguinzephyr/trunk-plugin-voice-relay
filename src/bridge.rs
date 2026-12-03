@@ -67,6 +67,8 @@ pub struct Feed {
     pub seg_at: Instant,
     /// Slots that have taken it, and how far they played (frames).
     pub heard_by: BTreeMap<(u32, u8), usize>,
+    /// A synthetic link confirmation belongs only to the slot that requested it.
+    pub feedback_to: Option<(u32, u8)>,
 }
 
 impl Feed {
@@ -87,6 +89,7 @@ impl Feed {
             seg_start: 0,
             seg_at: now,
             heard_by: BTreeMap::new(),
+            feedback_to: None,
         }
     }
 
@@ -351,6 +354,9 @@ pub struct Bridge {
     next_stream: u32,
     /// Each peer's last stream from its radio, per slot (a key-up is its first packet).
     keyed: BTreeMap<(u32, u8), u32>,
+    /// Latest uplink activity per radio slot; feedback waits for the PTT to end.
+    last_uplink: BTreeMap<(u32, u8), Instant>,
+    next_announcement: u32,
     /// What happened, newest last (for the page).
     pub log: VecDeque<(f64, String)>,
 }
@@ -382,28 +388,48 @@ impl Bridge {
 
     /// A burst from a peer's radio. Its first packet subscribes the slot to
     /// its talkgroup (`known`: talkgroups on the roster); 4000 drops it.
-    pub fn keyed(&mut self, peer: u32, d: &Dmrd, known: impl Fn(u32) -> bool) -> Option<String> {
+    pub fn keyed(&mut self, peer: u32, d: &Dmrd, known: impl Fn(u32) -> bool) -> Option<Keyed> {
+        self.last_uplink.insert((peer, d.slot), Instant::now());
         if d.private || self.keyed.get(&(peer, d.slot)) == Some(&d.stream) {
             return None;
         }
         self.keyed.insert((peer, d.slot), d.stream);
         let s = self.slot(peer, d.slot);
-        let said = if d.dst == DISCONNECT_TG {
-            s.dynamic.take().map(|(tg, _)| format!("{peer} TS{} dropped {tg}", d.slot))
+        let (said, linked) = if d.dst == DISCONNECT_TG {
+            (s.dynamic.take().map(|(tg, _)| format!("{peer} TS{} dropped {tg}", d.slot)), None)
         } else if known(d.dst) {
             s.dynamic = Some((d.dst, Instant::now()));
-            Some(format!("{peer} TS{} keyed {} (from {})", d.slot, d.dst, d.src))
+            (Some(format!("{peer} TS{} keyed {} (from {})", d.slot, d.dst, d.src)), Some(d.dst))
         } else {
-            Some(format!("{peer} TS{} keyed {}: not on the roster", d.slot, d.dst))
+            (Some(format!("{peer} TS{} keyed {}: not on the roster", d.slot, d.dst)), None)
         };
         if let Some(t) = &said {
             self.note(t.clone());
         }
-        said
+        said.map(|message| Keyed { message, linked })
+    }
+
+    /// Queue a spoken reply for the slot that keyed a talkgroup.
+    pub fn queue_announcement(&mut self, peer: u32, ts: u8, tg: u32, frames: Vec<[u8; 49]>) {
+        let target = (peer, ts);
+        // Synthesis may take a moment on a small host. Start the quiet window
+        // again after it finishes so buffered uplink packets are processed first.
+        self.last_uplink.insert(target, Instant::now());
+        let playing = self.slots.get(&target).and_then(|s| s.play.as_ref()).map(|p| p.feed.clone());
+        self.feeds.retain(|key, f| f.feedback_to != Some(target) || Some(key) == playing.as_ref());
+        self.next_announcement = self.next_announcement.wrapping_add(1);
+        let key = FeedKey { system: "__voice_relay_feedback".into(), call: self.next_announcement };
+        let mut feed = Feed::new(key.clone(), tg, tg, format!("Talkgroup {tg}"), false);
+        feed.feedback_to = Some(target);
+        feed.push(0, "Voice Relay", frames);
+        feed.done = true;
+        self.feeds.insert(key, feed);
+        self.note(format!("{peer} TS{ts}: queued voice confirmation for {tg}"));
     }
 
     /// A peer went away: its slots stop (subscriptions chosen on the page stay).
     pub fn peer_gone(&mut self, peer: u32) {
+        self.last_uplink.retain(|(p, _), _| *p != peer);
         for ((p, _), s) in self.slots.iter_mut().filter(|((p, _), _)| *p == peer) {
             let _ = p;
             s.play = None;
@@ -509,6 +535,8 @@ impl Bridge {
         self.feeds
             .values()
             .filter(|f| Some(&f.key) != bound)
+            .filter(|f| f.feedback_to.is_none_or(|to| to == (peer, ts)))
+            .filter(|f| f.feedback_to.is_none_or(|to| self.last_uplink.get(&to).is_none_or(|at| at.elapsed() >= Duration::from_millis(300))))
             .filter(|f| {
                 let played = f.heard_by.get(&(peer, ts));
                 if f.live {
@@ -520,7 +548,7 @@ impl Bridge {
             })
             .filter_map(|f| self.matches(&subs, f).map(|m| (f, m)))
             .filter(|(f, (i, _, _))| if busy { f.emergency } else { f.emergency || hang.is_none_or(|h| h == subs[*i]) })
-            .min_by_key(|(f, (i, r, _))| (!f.emergency, *i, *r, if f.live { f.seg_at } else { f.created }))
+            .min_by_key(|(f, (i, r, _))| (!f.emergency, !f.feedback_to.is_some(), *i, *r, if f.live { f.seg_at } else { f.created }))
             .map(|(f, (i, _, dst))| (f.key.clone(), subs[i], dst))
     }
 
@@ -746,6 +774,11 @@ enum Step {
     Closed(Dmrd),
     /// Done: the last packet, if one is owed.
     End(Option<Dmrd>),
+}
+
+pub struct Keyed {
+    pub message: String,
+    pub linked: Option<u32>,
 }
 
 #[cfg(test)]
