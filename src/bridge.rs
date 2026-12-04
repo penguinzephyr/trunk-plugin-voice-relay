@@ -1038,7 +1038,7 @@ mod tests {
         }
         // Superframe 0 carries the alias header: not the voice LC.
         let first: Vec<u8> = lcs[0].clone();
-        let lc_sf = crate::dmr::voice_burst(1, 4, &[[0; 49]; 3], Some(&voice_lc(100, 1001, false)));
+        let lc_sf = crate::dmr::voice_burst(1, 4, &[[0; 49]; 3], Some(&crate::dmr::voice_lc(100, 1001, false)));
         assert_ne!(first, trunk_core::dmr::fec::unpack(&lc_sf)[116..148].to_vec());
     }
 
