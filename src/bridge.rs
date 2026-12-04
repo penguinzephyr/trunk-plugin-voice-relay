@@ -730,10 +730,9 @@ impl Bridge {
         if let Some(crypt) = &mut pl.crypt {
             encrypt_burst(crypt, pl.superframe, n, &mut frames);
         }
-        // AES marks privacy in the voice LC and PI header. RadioFoundry's
-        // AES bursts leave the EMB PI bit clear; setting it here makes some
-        // receivers treat the voice as basic privacy and mute it.
-        let d = voice_burst_privacy(cc, n, &frames, Some(&emb), false);
+        // AES marks privacy in the voice LC and PI header, keeps the EMB PI
+        // bit clear, and repeats algorithm/key ID in burst F for late entry.
+        let d = voice_burst_privacy(cc, n, &frames, Some(&emb), pl.crypt.as_ref().map(|crypt| crypt.key_id));
         pl.n = (n + 1) % 6;
         if pl.n == 0 {
             pl.superframe += 1;

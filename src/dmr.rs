@@ -100,10 +100,10 @@ pub fn lc_burst(cc: u8, dt: u8, lc: &[u8; 9]) -> [u8; 33] {
 /// carries none).
 #[cfg(test)]
 pub fn voice_burst(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9]>) -> [u8; 33] {
-    voice_burst_privacy(cc, n, frames, emb, false)
+    voice_burst_privacy(cc, n, frames, emb, None)
 }
 
-pub fn voice_burst_privacy(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9]>, encrypted: bool) -> [u8; 33] {
+pub fn voice_burst_privacy(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9]>, aes_key_id: Option<u8>) -> [u8; 33] {
     let mut bits = [0u8; 264];
     let cw: Vec<u8> = frames.iter().flat_map(|f| encode_vcw(f).into_iter().flat_map(|d| [d >> 1 & 1, d & 1])).collect();
     // 72 + 36 | 48 | 36 + 72
@@ -116,14 +116,51 @@ pub fn voice_burst_privacy(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option
     let fragments = (1..=4).contains(&n) && emb.is_some();
     // LCSS: first, continuation, continuation, last; F: a single fragment (null here).
     let lcss = if fragments { [0, 1, 3, 3, 2, 0][n] } else { 0 };
-    let e = qr16_encode((cc as u32 & 15) << 3 | (u32::from(encrypted) << 2) | lcss) as u64;
+    // AES uses the PI header and voice LC to signal privacy. The EMB PI bit
+    // remains clear; burst F carries the algorithm and key ID separately.
+    let e = qr16_encode((cc as u32 & 15) << 3 | lcss) as u64;
     put(&mut bits, 108, e >> 8, 8);
     put(&mut bits, 148, e & 0xFF, 8);
     if let (true, Some(lc)) = (fragments, emb) {
         let full = embedded_lc_encode(&unpack(lc).try_into().unwrap());
         bits[116..148].copy_from_slice(&full[(n - 1) * 32..n * 32]);
+    } else if n == 5 {
+        if let Some(key_id) = aes_key_id {
+            let field = fec_privacy_field(0x25, key_id);
+            for (i, bit) in bits[116..148].iter_mut().enumerate() {
+                *bit = (field >> (31 - i)) as u8 & 1;
+            }
+        }
     }
     pack33(&bits)
+}
+
+/// Encode the 11-bit algorithm/key identifier in the single-burst BPTC used
+/// by DMR's F-burst privacy field (ETSI TS 102 361-1, B.2.2.1).
+fn fec_privacy_field(algorithm: u8, key_id: u8) -> u32 {
+    const HAMMING_16_11: [u8; 11] = [0b10011, 0b11010, 0b11111, 0b11100, 0b01110, 0b10101, 0b01011, 0b10110, 0b11001, 0b01101, 0b00111];
+    let info = ((algorithm as u16 & 7) << 8) | key_id as u16;
+    let mut matrix = [0u8; 32];
+    let mut parity = 0u8;
+    for (i, row) in HAMMING_16_11.iter().enumerate() {
+        let bit = ((info >> (10 - i)) & 1) as u8;
+        matrix[i] = bit;
+        if bit != 0 {
+            parity ^= row;
+        }
+    }
+    for i in 0..5 {
+        matrix[11 + i] = (parity >> (4 - i)) & 1;
+    }
+    // The lower row is the bitwise parity of the upper row; for this
+    // non-RC single-burst form it is identical to the information row.
+    let (top, bottom) = matrix.split_at_mut(16);
+    bottom.copy_from_slice(top);
+    let mut tx = [0u8; 32];
+    for (i, bit) in matrix.into_iter().enumerate() {
+        tx[i * 17 % 32] = bit;
+    }
+    tx.into_iter().fold(0u32, |word, bit| (word << 1) | bit as u32)
 }
 
 /// What a `DMRD` packet's flags byte says the burst is.
