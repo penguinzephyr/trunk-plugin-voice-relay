@@ -15,6 +15,7 @@
 //! that hasn't, each plays when it's done, from its `.sdr` frame file.
 
 mod bridge;
+mod crypto;
 mod dmr;
 mod mbe_params;
 mod mmdvm;
@@ -104,6 +105,19 @@ struct Config {
     ///
     /// What a hotspot puts before a network talkgroup on RF (often 9 on a custom network). The contacts CSV is written with it, so a radio's contacts match what it hears.
     rf_prefix: String,
+    /// AES-256 voice encryption
+    ///
+    /// Encrypt voice frames sent to connected MMDVM peers. Radios need this same 256-bit key.
+    aes256_enabled: bool,
+    /// AES key ID
+    ///
+    /// The on-air DMR privacy-indicator key ID (0–255), matching the radio's AES key entry.
+    aes256_key_id: u8,
+    /// AES key
+    ///
+    /// Exactly 64 hexadecimal digits. The key is applied to outgoing voice only.
+    #[schemars(extend("x-secret" = true))]
+    aes256_key: String,
 }
 
 impl Default for Config {
@@ -124,6 +138,9 @@ impl Default for Config {
             alias_talkgroup: "{unit_name}".into(),
             all_calls_tg: bridge::ALL_CALLS,
             rf_prefix: String::new(),
+            aes256_enabled: false,
+            aes256_key_id: 0,
+            aes256_key: String::new(),
         }
     }
 }
@@ -162,6 +179,7 @@ pub struct Shared {
     /// Talkgroups chosen on the page, per peer and slot.
     pub subs: Mutex<BTreeMap<u32, [Vec<u32>; 2]>>,
     subs_path: PathBuf,
+    data_dir: PathBuf,
     /// The groups made on the page (kept in `groups_path`).
     pub groups: Mutex<Vec<bridge::GroupSetting>>,
     groups_path: PathBuf,
@@ -327,15 +345,29 @@ fn system_map(chosen: &[SystemSetting], systems: &[(String, String)]) -> (BTreeM
     (bases, kinds)
 }
 
-fn bridge_settings(c: &Config) -> bridge::Settings {
-    bridge::Settings {
+fn bridge_settings(c: &Config, data_dir: &std::path::Path) -> Result<bridge::Settings, String> {
+    let aes256 = if c.aes256_enabled {
+        let digits = c.aes256_key.trim();
+        if digits.len() != 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("AES-256 voice encryption needs exactly 64 hexadecimal key digits".into());
+        }
+        let mut key = [0u8; 32];
+        for (i, pair) in digits.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            key[i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).map_err(|_| "invalid AES key")?;
+        }
+        Some(crypto::Aes256Settings::load(key, c.aes256_key_id, &data_dir.join("aes256-mi.bin"))?)
+    } else {
+        None
+    };
+    Ok(bridge::Settings {
         hang: Duration::from_secs_f64(c.hang_time.max(0.0)),
         dynamic_timeout: Duration::from_secs(c.dynamic_minutes.max(1) * 60),
         replay_window: Duration::from_secs(c.replay_window),
         preroll: (c.preroll_ms / 20) as usize,
         alias_group: c.alias_group.clone(),
         alias_talkgroup: c.alias_talkgroup.clone(),
-    }
+        aes256,
+    })
 }
 
 /// The relay page's address, for the link in its settings.
@@ -382,6 +414,8 @@ impl Plugin for VoiceRelay {
         if !["auto", "live", "replay"].contains(&c.source.as_str()) {
             return Err(format!("Calls play: {} isn't auto, live or replay", c.source));
         }
+        let data_dir = setup.data_dir.clone();
+        let b_settings = bridge_settings(&c, &data_dir)?;
         let all_systems: Vec<(String, String)> = setup.systems.iter().map(|s| (s.short_name.clone(), s.kind.name().to_string())).collect();
         let systems_path = setup.data_dir.join("systems.json");
         let chosen: Vec<SystemSetting> = read_json(&systems_path);
@@ -395,11 +429,12 @@ impl Plugin for VoiceRelay {
         let subs_path = setup.data_dir.join("subscriptions.json");
         let subs: BTreeMap<u32, [Vec<u32>; 2]> = std::fs::read(&subs_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let shared = Arc::new(Shared {
-            bridge: Mutex::new(Bridge::new(bridge_settings(&c))),
+            bridge: Mutex::new(Bridge::new(b_settings)),
             roster: Mutex::new(roster),
             master: Mutex::new(master),
             subs: Mutex::new(subs),
             subs_path,
+            data_dir: data_dir.clone(),
             groups: Mutex::new(Vec::new()),
             groups_path,
             systems: Mutex::new(chosen),
@@ -412,7 +447,7 @@ impl Plugin for VoiceRelay {
             live: AtomicBool::new(c.source == "live"),
             mode: c.source.clone(),
             master_addr: c.master.clone(),
-            announcer: Mutex::new(LinkAnnouncer::new(&setup.data_dir)?),
+            announcer: Mutex::new(LinkAnnouncer::new(&data_dir)?),
         });
         // (A group that no longer fits, as a system's base moved onto it, is left out and said so.)
         let (ok, bad): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| shared.check_groups(std::slice::from_ref(g)).is_none());
@@ -446,12 +481,15 @@ impl Plugin for VoiceRelay {
         if c == self.config {
             return Ok(());
         }
+        let b_settings = bridge_settings(&c, &self.shared.data_dir)?;
         // Ports, sockets and the systems' talkgroup IDs are set up once: a restart takes those.
         let old = &self.config;
         let _ = setup.systems;
-        let restart = c.master != old.master || c.web != old.web || c.source != old.source;
+        let aes_changed =
+            c.aes256_enabled != old.aes256_enabled || (c.aes256_enabled && (c.aes256_key_id != old.aes256_key_id || c.aes256_key != old.aes256_key));
+        let restart = c.master != old.master || c.web != old.web || c.source != old.source || aes_changed;
         if restart {
-            self.host.info("restarting for the new settings (ports or how calls play)");
+            self.host.info("restarting for the new settings (ports, playback mode or AES keys)");
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(500));
                 std::process::exit(0);
@@ -466,7 +504,7 @@ impl Plugin for VoiceRelay {
             return Err(format!("All-calls talkgroup: {e}"));
         }
         self.shared.set_groups(groups);
-        self.shared.bridge.lock().unwrap().settings = bridge_settings(&c);
+        self.shared.bridge.lock().unwrap().settings = b_settings;
         self.shared.master.lock().unwrap().set_password(&c.password);
         *self.shared.rf_prefix.lock().unwrap() = digits(&c.rf_prefix);
         self.convert_phase1 = c.convert_phase1;

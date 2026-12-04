@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::dmr::{lc_burst, silence_frame, talker_alias_lcs, voice_burst, voice_lc, Dmrd, Kind, DT_TERMINATOR_LC, DT_VOICE_LC_HEADER};
+use crate::crypto::{encrypt_burst, pi_header, Aes256Settings, StreamCrypt};
+use crate::dmr::{lc_burst, silence_frame, talker_alias_lcs, voice_burst_privacy, voice_lc_privacy, Dmrd, Kind, DT_TERMINATOR_LC, DT_VOICE_LC_HEADER};
 
 /// One burst every 60 ms (three 20 ms frames).
 pub const TICK: Duration = Duration::from_millis(60);
@@ -246,6 +247,9 @@ struct Play {
     stream: u32,
     seq: u8,
     headers: u8,
+    pi_pending: bool,
+    crypt_failed: bool,
+    crypt: Option<StreamCrypt>,
     /// Voice burst within the superframe (0 = A).
     n: usize,
     superframe: usize,
@@ -329,6 +333,7 @@ pub struct Settings {
     /// talker has no name).
     pub alias_group: String,
     pub alias_talkgroup: String,
+    pub aes256: Option<Aes256Settings>,
 }
 
 impl Default for Settings {
@@ -340,6 +345,7 @@ impl Default for Settings {
             preroll: 15,
             alias_group: "{tg_tag}".into(),
             alias_talkgroup: "{unit_name}".into(),
+            aes256: None,
         }
     }
 }
@@ -575,6 +581,9 @@ impl Bridge {
             stream: 0,
             seq: 0,
             headers: 0,
+            pi_pending: false,
+            crypt_failed: false,
+            crypt: None,
             n: 0,
             superframe: 0,
             lc: [0; 9],
@@ -585,11 +594,26 @@ impl Bridge {
     }
 
     fn open(&mut self, pl: &mut Play) {
-        let f = &self.feeds[&pl.feed];
-        let t = f.talker_at(pl.cursor);
-        pl.unit = t.map_or(0, |t| t.unit);
-        pl.alias = talker_alias_lcs(&self.alias(f, t, &pl.feed.system, self.groups.contains_key(&pl.sub)));
-        pl.lc = voice_lc(pl.dst, pl.unit, f.emergency);
+        let (unit, alias, emergency) = {
+            let f = &self.feeds[&pl.feed];
+            let t = f.talker_at(pl.cursor);
+            (t.map_or(0, |t| t.unit), talker_alias_lcs(&self.alias(f, t, &pl.feed.system, self.groups.contains_key(&pl.sub))), f.emergency)
+        };
+        pl.unit = unit;
+        pl.alias = alias;
+        pl.crypt = None;
+        pl.crypt_failed = false;
+        if let Some(aes) = self.settings.aes256.clone() {
+            match aes.new_stream() {
+                Ok(crypt) => pl.crypt = Some(crypt),
+                Err(e) => {
+                    pl.crypt_failed = true;
+                    self.note(format!("AES voice output stopped: {e}"));
+                }
+            }
+        }
+        pl.pi_pending = pl.crypt.is_some();
+        pl.lc = voice_lc_privacy(pl.dst, pl.unit, emergency, pl.crypt.is_some());
         self.next_stream = self.next_stream.wrapping_add(1);
         pl.stream = self.next_stream;
         (pl.open, pl.seq, pl.headers, pl.n, pl.superframe, pl.starved, pl.closed_at) = (true, 0, HEADERS, 0, 0, 0, None);
@@ -632,6 +656,9 @@ impl Bridge {
     }
 
     fn step(&mut self, pl: &mut Play, cc: u8) -> Step {
+        if pl.crypt_failed {
+            return Step::End(None);
+        }
         let Some(f) = self.feeds.get(&pl.feed) else {
             return Step::End(pl.open.then(|| self.term(pl, cc)));
         };
@@ -653,10 +680,21 @@ impl Bridge {
             let d = lc_burst(cc, DT_VOICE_LC_HEADER, &pl.lc);
             return Step::Burst(self.packet(pl, Kind::Data(DT_VOICE_LC_HEADER), d));
         }
+        if pl.pi_pending {
+            pl.pi_pending = false;
+            let crypt = pl.crypt.as_ref().unwrap();
+            let dst = pl.dst;
+            let burst = pi_header(cc, crypt.key_id, crypt.mi, dst);
+            return Step::Burst(self.packet(pl, Kind::Data(0), burst));
+        }
         // Another talker from here on: close this stream, open the next.
         if avail > 0 && f.talker_at(pl.cursor).is_some_and(|t| t.unit != pl.unit) {
             pl.open = false;
             return Step::Burst(self.term(pl, cc));
+        }
+        if pl.crypt.is_some() && pl.superframe >= crate::crypto::MAX_SUPERFRAMES as usize && pl.n == 0 {
+            pl.open = false;
+            return Step::Closed(self.term(pl, cc));
         }
         if avail < 3 {
             if sending && !done {
@@ -683,13 +721,16 @@ impl Bridge {
         Step::Burst(self.voice(pl, cc, frames))
     }
 
-    fn voice(&self, pl: &mut Play, cc: u8, frames: [[u8; 49]; 3]) -> Dmrd {
+    fn voice(&self, pl: &mut Play, cc: u8, mut frames: [[u8; 49]; 3]) -> Dmrd {
         // The superframe's embedded LC: the alias's parts first (a short
         // transmission still gets its name across), then the voice LC, in turn.
         let k = pl.superframe % (1 + pl.alias.len());
         let emb = pl.alias.get(k).copied().unwrap_or(pl.lc);
         let n = pl.n;
-        let d = voice_burst(cc, n, &frames, Some(&emb));
+        if let Some(crypt) = &mut pl.crypt {
+            encrypt_burst(crypt, pl.superframe, n, &mut frames);
+        }
+        let d = voice_burst_privacy(cc, n, &frames, Some(&emb), pl.crypt.is_some());
         pl.n = (n + 1) % 6;
         if pl.n == 0 {
             pl.superframe += 1;

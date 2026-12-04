@@ -40,6 +40,15 @@ amplitudes, and quantizes them against the half-rate decoder's own
 tables. An AMBE+2 decoder runs in the loop, so the next frame is
 predicted the way a radio predicts it.
 
+Optional **AES-256 voice encryption** can be enabled in the plugin configuration
+panel. Enter the same 64-digit hexadecimal key and 0–255 key ID programmed into
+the receiving radios. Encryption is applied to outgoing voice frames and DMR
+privacy signaling before the relay sends bursts to MMDVM peers; it does not
+encrypt the recorder feed or data. Talkgroup IDs and talker aliases remain in
+the clear. The relay keeps a message-indicator sequence in its data folder to
+avoid reusing the AES keystream across calls and restarts; keep that folder with
+the same key, or rotate the key if it is lost.
+
 `cargo run --release --example abtest -- call.sdr out` writes a Phase 1
 call two ways: IMBE as TRP plays it, and converted to AMBE+2. It also prints
 how far apart the two spectra are.

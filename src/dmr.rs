@@ -30,9 +30,15 @@ pub fn silence_frame() -> [u8; 49] {
 }
 
 /// A group voice call's full link control: FLCO, FID, service options, target, source.
+#[cfg(test)]
 pub fn voice_lc(dst: u32, src: u32, emergency: bool) -> [u8; 9] {
+    voice_lc_privacy(dst, src, emergency, false)
+}
+
+/// A group's full link control, with the privacy FID and service option when encrypted.
+pub fn voice_lc_privacy(dst: u32, src: u32, emergency: bool, encrypted: bool) -> [u8; 9] {
     let (d, s) = (dst.to_be_bytes(), src.to_be_bytes());
-    [FLCO_GROUP, 0, if emergency { 0x80 } else { 0 }, d[1], d[2], d[3], s[1], s[2], s[3]]
+    [FLCO_GROUP, if encrypted { 0x10 } else { 0 }, (if emergency { 0x80 } else { 0 }) | if encrypted { 0x40 } else { 0 }, d[1], d[2], d[3], s[1], s[2], s[3]]
 }
 
 /// The talker alias as embedded LCs: a header, then up to three blocks
@@ -92,7 +98,12 @@ pub fn lc_burst(cc: u8, dt: u8, lc: &[u8; 9]) -> [u8; 33] {
 /// Voice burst `n` (0 = A … 5 = F) of a superframe. `emb`: the embedded LC
 /// being sent this superframe (B–E carry its four 32-bit fragments; F
 /// carries none).
+#[cfg(test)]
 pub fn voice_burst(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9]>) -> [u8; 33] {
+    voice_burst_privacy(cc, n, frames, emb, false)
+}
+
+pub fn voice_burst_privacy(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9]>, encrypted: bool) -> [u8; 33] {
     let mut bits = [0u8; 264];
     let cw: Vec<u8> = frames.iter().flat_map(|f| encode_vcw(f).into_iter().flat_map(|d| [d >> 1 & 1, d & 1])).collect();
     // 72 + 36 | 48 | 36 + 72
@@ -105,7 +116,7 @@ pub fn voice_burst(cc: u8, n: usize, frames: &[[u8; 49]; 3], emb: Option<&[u8; 9
     let fragments = (1..=4).contains(&n) && emb.is_some();
     // LCSS: first, continuation, continuation, last; F: a single fragment (null here).
     let lcss = if fragments { [0, 1, 3, 3, 2, 0][n] } else { 0 };
-    let e = qr16_encode((cc as u32 & 15) << 3 | lcss) as u64;
+    let e = qr16_encode((cc as u32 & 15) << 3 | (u32::from(encrypted) << 2) | lcss) as u64;
     put(&mut bits, 108, e >> 8, 8);
     put(&mut bits, 148, e & 0xFF, 8);
     if let (true, Some(lc)) = (fragments, emb) {
